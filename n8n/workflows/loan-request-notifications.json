@@ -1,0 +1,210 @@
+{
+  "createdAt": "2026-12-11T13:06:33.707Z",
+  "updatedAt": "2026-12-11T13:06:35.000Z",
+  "id": "lendloopEvents01",
+  "name": "LendLoop - Loan request notifications",
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-loan-events",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "9d3cb91b-bf31-4a05-871d-f44d1162b246",
+      "name": "Loan event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "9d10250c-fead-42ae-aab4-7cf399d68b2b"
+    },
+    {
+      "parameters": {
+        "jsCode": "// verify HMAC from Convex: sha256(secret, `${ts}.${rawBody}`)\nconst crypto = require('crypto');\n\nconst secret = $env.CONVEX_TO_N8N_SECRET;\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst ts = String(headers['x-lendloop-timestamp'] || '');\nconst sig = String(headers['x-lendloop-signature'] || '').toLowerCase();\n\nlet raw = '';\nconst bin = item.binary && item.binary.data;\nif (bin) {\n  raw = bin.id\n    ? (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8')\n    : Buffer.from(bin.data, 'base64').toString('utf8');\n}\n\nconst fresh = /^\\d+$/.test(ts) && Math.abs(Date.now() - Number(ts)) <= 5 * 60 * 1000;\nlet valid = false;\nif (secret && fresh && /^[0-9a-f]{64}$/.test(sig)) {\n  const expected = crypto.createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex');\n  valid = crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'));\n}\n\nlet event = null;\nif (valid) {\n  try {\n    event = JSON.parse(raw);\n  } catch (e) {\n    valid = false;\n  }\n}\nreturn [{ json: { valid, event } }];\n"
+      },
+      "id": "c483f92d-70c4-49d7-a1c7-d2cbb5e8e074",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5b81a59c-48fd-4646-8ebd-1abe4ee98086",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8904d266-85d2-4577-bb6f-b00905044b5a",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const e = $json.event;\nconst tool = e.tool.name;\nconst when = `${e.dates.start} to ${e.dates.end}`;\nconst lines = {\n  requested: [`New request for your ${tool}`, `A neighbor wants to borrow your ${tool} (${when}). Open LendLoop to approve or decline.`],\n  approved: [`Your request for ${tool} was approved`, `You can borrow the ${tool} ${when}. Please return it on time.`],\n  declined: [`Your request for ${tool} was declined`, `The ${tool} isn't available ${when}. Try other dates or another tool.`],\n  cancelled: [`A request for your ${tool} was withdrawn`, `The borrower cancelled the request for ${when}.`],\n  returned: [`Thanks for returning the ${tool}`, `The lender marked the ${tool} as returned.`],\n  listing_removed: [`${tool} is no longer listed`, `Your booking for ${when} was cancelled because the listing was removed.`],\n};\nconst [subject, text] = lines[e.status] || [`Update on ${tool}`, `Status: ${e.status}`];\nreturn [{ json: {\n  idempotencyKey: e.idempotencyKey,\n  to: e.recipient.email,\n  subject,\n  text: `Hi ${e.recipient.name},\\n\\n${text}\\n\\nLendLoop`,\n} }];\n"
+      },
+      "id": "89fa39f6-3b9e-4c5d-b0aa-779341c83213",
+      "name": "Compose message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// mock send (log only), skip keys we already sent\nconst store = $getWorkflowStaticData('global');\nstore.sent = store.sent || {};\nconst week = 7 * 24 * 60 * 60 * 1000;\nfor (const [k, at] of Object.entries(store.sent)) if (Date.now() - at > week) delete store.sent[k];\n\nconst msg = $json;\nif (store.sent[msg.idempotencyKey]) {\n  return [{ json: { idempotencyKey: msg.idempotencyKey, duplicate: true } }];\n}\nconsole.log(`[notify] to=${msg.to} subject=\"${msg.subject}\"`);\nstore.sent[msg.idempotencyKey] = Date.now();\nreturn [{ json: { idempotencyKey: msg.idempotencyKey, to: msg.to, subject: msg.subject, duplicate: false } }];\n"
+      },
+      "id": "44ad22c6-6627-4fed-a047-6901acebdb9d",
+      "name": "Send notification (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, duplicate: $json.duplicate }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "72247cdc-2fbd-47a8-b129-e140e27a11bf",
+      "name": "Respond 200",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'invalid signature' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "40c0fd4c-5898-46b7-b506-96d5d5f56faa",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Loan event webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Compose message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose message": {
+      "main": [
+        [
+          {
+            "node": "Send notification (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send notification (mock)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "lendloopErrors01"
+  },
+  "staticData": null,
+  "meta": null,
+  "pinData": {},
+  "versionId": null,
+  "triggerCount": 1,
+  "tags": []
+}

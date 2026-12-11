@@ -1,0 +1,47 @@
+# cp n8n/.env.example n8n/.env && docker compose up -d
+
+x-n8n: &n8n
+  image: n8nio/n8n:1.110.1
+  env_file: n8n/.env
+  environment:
+    GENERIC_TIMEZONE: Europe/Madrid
+    TZ: Europe/Madrid
+    # crypto for HMAC, $env for the shared secrets
+    NODE_FUNCTION_ALLOW_BUILTIN: crypto
+    N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+    N8N_DIAGNOSTICS_ENABLED: "false"
+    DB_SQLITE_POOL_SIZE: "2"
+    N8N_PERSONALIZATION_ENABLED: "false"
+    N8N_SECURE_COOKIE: "false"
+    N8N_RUNNERS_ENABLED: "true"
+    CONVEX_SITE_URL: ${CONVEX_SITE_URL:-http://host.docker.internal:3211}
+    WEBHOOK_URL: http://localhost:5678/
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - n8n_data:/home/node/.n8n
+
+services:
+  # imports n8n/workflows and activates the two triggered workflows
+  n8n-import:
+    <<: *n8n
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - n8n import:workflow --separate --input=/workflows && n8n update:workflow --id=lendloopEvents01 --active=true && n8n update:workflow --id=lendloopRemind01 --active=true
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    restart: "no"
+
+  n8n:
+    <<: *n8n
+    depends_on:
+      n8n-import:
+        condition: service_completed_successfully
+    ports:
+      - "5678:5678"
+    restart: unless-stopped
+
+volumes:
+  n8n_data:
